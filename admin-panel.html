@@ -1,0 +1,807 @@
+<!DOCTYPE html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>لوحة إدارة المكتبة</title>
+<style>html,body{margin:0;padding:0;background:#FBF6EC;}</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script src="https://unpkg.com/react@18/umd/react.production.min.js"></script>
+<script src="https://unpkg.com/react-dom@18/umd/react-dom.production.min.js"></script>
+<script src="https://unpkg.com/@babel/standalone/babel.min.js"></script>
+
+<script type="text/babel">
+
+const SUPABASE_URL = 'https://trhfowghvyexrljwvfuo.supabase.co';
+const SUPABASE_KEY = 'sb_publishable_TuKdJRF1bCzsXLIlqjGJqg_DfLqyYUt';
+
+const baseHeaders = {
+  apikey: SUPABASE_KEY,
+  Authorization: `Bearer ${SUPABASE_KEY}`,
+  'Content-Type': 'application/json',
+};
+
+async function request(path, options = {}) {
+  const res = await fetch(`${SUPABASE_URL}${path}`, {
+    ...options,
+    headers: { ...baseHeaders, ...(options.headers || {}) },
+  });
+  if (!res.ok) {
+    let msg = `خطأ ${res.status}`;
+    try {
+      const j = await res.json();
+      if (j.message) msg = j.message;
+    } catch {}
+    throw new Error(msg);
+  }
+  if (res.status === 204) return null;
+  const text = await res.text();
+  return text ? JSON.parse(text) : null;
+}
+
+const ICONS = ['📖', '📜', '📑', '🗂️', '🔖', '📚', '🕊️', '✨', '📕', '🌙'];
+const COLORS = [
+  { hex: '#5B6FA6', bg: '#EEF1FA' },
+  { hex: '#2E8B57', bg: '#EAF5EF' },
+  { hex: '#8A5BB7', bg: '#F3EDF9' },
+  { hex: '#C97A2E', bg: '#FBF0E4' },
+  { hex: '#C0392B', bg: '#FDECEA' },
+  { hex: '#4A9AB5', bg: '#E8F4F9' },
+  { hex: '#C9A84C', bg: '#FBF4E0' },
+];
+const CATEGORIES = ['تفسير', 'فهرس', 'مقدمة', 'مرجعيات', 'عام'];
+
+function colorBg(hex) {
+  const found = COLORS.find((c) => c.hex === hex);
+  return found ? found.bg : '#EEF1FA';
+}
+
+function AdminPanel() {
+  const { useState, useEffect } = React;
+  const [conn, setConn] = useState('checking');
+  const [connError, setConnError] = useState('');
+  const [books, setBooks] = useState([]);
+  const [loadingBooks, setLoadingBooks] = useState(true);
+
+  const [view, setView] = useState('list'); // list | add-book | book
+  const [selectedBook, setSelectedBook] = useState(null);
+  const [chapters, setChapters] = useState([]);
+  const [loadingChapters, setLoadingChapters] = useState(false);
+
+  const [bookForm, setBookForm] = useState(emptyBook());
+  const [editingBookId, setEditingBookId] = useState(null);
+
+  const [chapterForm, setChapterForm] = useState(emptyChapter());
+  const [editingChapterId, setEditingChapterId] = useState(null);
+  const [showChapterForm, setShowChapterForm] = useState(false);
+
+  const [confirmDelete, setConfirmDelete] = useState(null); // {type, id}
+  const [savingBook, setSavingBook] = useState(false);
+  const [savingChapter, setSavingChapter] = useState(false);
+  const [uploadingPdf, setUploadingPdf] = useState(false);
+  const [toast, setToast] = useState(null);
+
+  function emptyBook() {
+    return { title: '', subtitle: '', category: 'تفسير', icon: '📖', accent_color: '#5B6FA6', total_pages: '' };
+  }
+  function emptyChapter() {
+    return { title: '', order_index: '', content: '', page_start: '', page_end: '' };
+  }
+
+  function showToast(msg, type = 'ok') {
+    setToast({ msg, type });
+    setTimeout(() => setToast(null), 2500);
+  }
+
+  useEffect(() => {
+    loadBooks();
+  }, []);
+
+  async function loadBooks() {
+    setLoadingBooks(true);
+    try {
+      const data = await request('/rest/v1/books?select=*&order=created_at.asc');
+      setBooks(data || []);
+      setConn('ok');
+    } catch (e) {
+      setConn('error');
+      setConnError(e.message);
+    } finally {
+      setLoadingBooks(false);
+    }
+  }
+
+  async function loadChapters(bookId) {
+    setLoadingChapters(true);
+    try {
+      const data = await request(`/rest/v1/chapters?book_id=eq.${bookId}&select=*&order=order_index.asc`);
+      setChapters(data || []);
+    } catch (e) {
+      showToast('فشل تحميل الفصول: ' + e.message, 'error');
+    } finally {
+      setLoadingChapters(false);
+    }
+  }
+
+  // ===== Books =====
+  function openAddBook() {
+    setBookForm(emptyBook());
+    setEditingBookId(null);
+    setView('add-book');
+  }
+
+  function openEditBook(book) {
+    setBookForm({
+      title: book.title || '',
+      subtitle: book.subtitle || '',
+      category: book.category || 'تفسير',
+      icon: book.icon || '📖',
+      accent_color: book.accent_color || '#5B6FA6',
+      total_pages: book.total_pages ?? '',
+    });
+    setEditingBookId(book.id);
+    setView('add-book');
+  }
+
+  async function saveBook() {
+    if (!bookForm.title.trim()) {
+      showToast('عنوان الكتاب مطلوب', 'error');
+      return;
+    }
+    setSavingBook(true);
+    const payload = {
+      title: bookForm.title.trim(),
+      subtitle: bookForm.subtitle.trim() || null,
+      category: bookForm.category,
+      icon: bookForm.icon,
+      accent_color: bookForm.accent_color,
+      total_pages: bookForm.total_pages === '' ? 0 : Number(bookForm.total_pages),
+    };
+    try {
+      if (editingBookId) {
+        await request(`/rest/v1/books?id=eq.${editingBookId}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify(payload),
+        });
+        showToast('تم تحديث الكتاب');
+      } else {
+        await request('/rest/v1/books', {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify(payload),
+        });
+        showToast('تمت إضافة الكتاب');
+      }
+      await loadBooks();
+      setView('list');
+    } catch (e) {
+      showToast('فشل الحفظ: ' + e.message, 'error');
+    } finally {
+      setSavingBook(false);
+    }
+  }
+
+  async function deleteBook(id) {
+    try {
+      await request(`/rest/v1/books?id=eq.${id}`, { method: 'DELETE' });
+      showToast('تم حذف الكتاب');
+      setConfirmDelete(null);
+      if (selectedBook && selectedBook.id === id) setView('list');
+      await loadBooks();
+    } catch (e) {
+      showToast('فشل الحذف: ' + e.message, 'error');
+    }
+  }
+
+  function openBook(book) {
+    setSelectedBook(book);
+    setView('book');
+    setShowChapterForm(false);
+    setChapterForm(emptyChapter());
+    setEditingChapterId(null);
+    loadChapters(book.id);
+  }
+
+  // ===== Chapters =====
+  function openAddChapter() {
+    setChapterForm({
+      title: '',
+      order_index: String(chapters.length + 1),
+      content: '',
+      page_start: '',
+      page_end: '',
+    });
+    setEditingChapterId(null);
+    setShowChapterForm(true);
+  }
+
+  function openEditChapter(ch) {
+    setChapterForm({
+      title: ch.title || '',
+      order_index: ch.order_index ?? '',
+      content: ch.content || '',
+      page_start: ch.page_start ?? '',
+      page_end: ch.page_end ?? '',
+    });
+    setEditingChapterId(ch.id);
+    setShowChapterForm(true);
+  }
+
+  async function saveChapter() {
+    if (!chapterForm.title.trim()) {
+      showToast('عنوان الفصل مطلوب', 'error');
+      return;
+    }
+    setSavingChapter(true);
+    const payload = {
+      book_id: selectedBook.id,
+      title: chapterForm.title.trim(),
+      order_index: chapterForm.order_index === '' ? 0 : Number(chapterForm.order_index),
+      content: chapterForm.content,
+      page_start: chapterForm.page_start === '' ? null : Number(chapterForm.page_start),
+      page_end: chapterForm.page_end === '' ? null : Number(chapterForm.page_end),
+    };
+    try {
+      if (editingChapterId) {
+        await request(`/rest/v1/chapters?id=eq.${editingChapterId}`, {
+          method: 'PATCH',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify(payload),
+        });
+        showToast('تم تحديث الفصل');
+      } else {
+        await request('/rest/v1/chapters', {
+          method: 'POST',
+          headers: { Prefer: 'return=minimal' },
+          body: JSON.stringify(payload),
+        });
+        showToast('تمت إضافة الفصل');
+      }
+      setShowChapterForm(false);
+      setChapterForm(emptyChapter());
+      setEditingChapterId(null);
+      await loadChapters(selectedBook.id);
+    } catch (e) {
+      showToast('فشل الحفظ: ' + e.message, 'error');
+    } finally {
+      setSavingChapter(false);
+    }
+  }
+
+  async function deleteChapter(id) {
+    try {
+      await request(`/rest/v1/chapters?id=eq.${id}`, { method: 'DELETE' });
+      showToast('تم حذف الفصل');
+      setConfirmDelete(null);
+      await loadChapters(selectedBook.id);
+    } catch (e) {
+      showToast('فشل الحذف: ' + e.message, 'error');
+    }
+  }
+
+  // ===== PDF upload =====
+  async function uploadPdf(file) {
+    if (!file) return;
+    setUploadingPdf(true);
+    try {
+      const safeName = `${selectedBook.id}-${Date.now()}.pdf`;
+      const res = await fetch(`${SUPABASE_URL}/storage/v1/object/books-pdf/${safeName}`, {
+        method: 'POST',
+        headers: {
+          apikey: SUPABASE_KEY,
+          Authorization: `Bearer ${SUPABASE_KEY}`,
+          'Content-Type': file.type || 'application/pdf',
+        },
+        body: file,
+      });
+      if (!res.ok) {
+        let m = `خطأ ${res.status}`;
+        try {
+          const j = await res.json();
+          if (j.message) m = j.message;
+        } catch {}
+        throw new Error(m);
+      }
+      const publicUrl = `${SUPABASE_URL}/storage/v1/object/public/books-pdf/${safeName}`;
+      await request(`/rest/v1/books?id=eq.${selectedBook.id}`, {
+        method: 'PATCH',
+        headers: { Prefer: 'return=minimal' },
+        body: JSON.stringify({ pdf_url: publicUrl }),
+      });
+      setSelectedBook({ ...selectedBook, pdf_url: publicUrl });
+      setBooks(books.map((b) => (b.id === selectedBook.id ? { ...b, pdf_url: publicUrl } : b)));
+      showToast('تم رفع الملف');
+    } catch (e) {
+      showToast('فشل الرفع: ' + e.message, 'error');
+    } finally {
+      setUploadingPdf(false);
+    }
+  }
+
+  return (
+    <div className="adm-root">
+      <style>{`
+        @import url('https://fonts.googleapis.com/css2?family=Amiri:wght@400;700&family=Tajawal:wght@300;400;500;700&display=swap');
+
+        * { margin:0; padding:0; box-sizing:border-box; -webkit-tap-highlight-color: transparent; }
+
+        .adm-root {
+          font-family: 'Tajawal', sans-serif;
+          direction: rtl;
+          background: #FBF6EC;
+          min-height: 100vh;
+          max-width: 430px;
+          margin: 0 auto;
+          color: #1A2744;
+          padding-bottom: 40px;
+        }
+
+        .adm-header {
+          background: #0F1B2D;
+          padding: 22px 20px 18px;
+          position: relative;
+          overflow: hidden;
+        }
+        .adm-header::before {
+          content:'';
+          position:absolute; top:-50px; left:-50px;
+          width:160px; height:160px;
+          background: radial-gradient(circle, rgba(201,168,76,0.15) 0%, transparent 70%);
+          border-radius:50%;
+        }
+        .adm-title {
+          font-family:'Amiri', serif;
+          font-size: 20px;
+          color: #C9A84C;
+          position: relative; z-index: 1;
+        }
+        .adm-subtitle {
+          font-size: 11px;
+          color: #8B9BB4;
+          margin-top: 4px;
+          position: relative; z-index: 1;
+        }
+        .adm-conn {
+          display:inline-flex; align-items:center; gap:6px;
+          margin-top:12px; font-size:11px; color:#8B9BB4;
+          background: rgba(255,255,255,0.06);
+          border:1px solid rgba(201,168,76,0.15);
+          border-radius:20px; padding:5px 12px;
+          position: relative; z-index: 1;
+        }
+        .adm-dot { width:7px; height:7px; border-radius:50%; }
+        .adm-dot.ok { background:#27AE60; }
+        .adm-dot.error { background:#C0392B; }
+        .adm-dot.checking { background:#C9A84C; }
+
+        .adm-body { padding: 16px 20px 0; }
+
+        .adm-section-title {
+          font-family:'Amiri', serif;
+          font-size: 17px;
+          margin-bottom: 12px;
+          display:flex; align-items:center; justify-content:space-between;
+        }
+
+        .adm-add-btn {
+          background:#0F1B2D; color:#C9A84C;
+          border:none; border-radius:10px;
+          padding:8px 14px; font-size:13px; font-family:'Tajawal',sans-serif;
+          font-weight:700; cursor:pointer;
+        }
+
+        .adm-empty {
+          text-align:center; padding:40px 20px; color:#8B9BB4; font-size:13px;
+          background:#fff; border-radius:14px; border:1px solid #E8D5B0;
+        }
+
+        .adm-book-row {
+          background:#fff; border:1px solid #E8D5B0; border-radius:14px;
+          padding:14px; display:flex; align-items:center; gap:12px;
+          margin-bottom: 10px;
+          box-shadow: 0 1px 6px rgba(15,27,45,0.04);
+        }
+        .adm-book-icon {
+          width:46px; height:46px; border-radius:12px;
+          display:flex; align-items:center; justify-content:center;
+          font-size:22px; flex-shrink:0;
+        }
+        .adm-book-info { flex:1; min-width:0; }
+        .adm-book-title { font-family:'Amiri', serif; font-size:15px; font-weight:700; }
+        .adm-book-meta { font-size:11px; color:#8B9BB4; margin-top:3px; }
+        .adm-badge {
+          display:inline-block; font-size:10px; padding:2px 8px;
+          border-radius:20px; background:#F5EDD6; color:#8B6B2E; margin-left:6px;
+        }
+        .adm-book-actions { display:flex; flex-direction:column; gap:6px; align-items:stretch; }
+        .adm-icon-btn {
+          width:32px; height:32px; border-radius:8px;
+          border:1px solid #E8D5B0; background:#FBF6EC;
+          display:flex; align-items:center; justify-content:center;
+          font-size:14px; cursor:pointer; color:#1A2744;
+        }
+        .adm-icon-btn.danger { color:#C0392B; border-color:#FBE0DC; }
+
+        .adm-confirm-row {
+          display:flex; gap:6px; align-items:center; margin-top:8px;
+        }
+        .adm-confirm-text { font-size:11px; color:#C0392B; flex:1; }
+        .adm-confirm-btn {
+          font-size:11px; padding:5px 10px; border-radius:8px; border:none; cursor:pointer;
+          font-family:'Tajawal',sans-serif;
+        }
+        .adm-confirm-btn.yes { background:#C0392B; color:#fff; }
+        .adm-confirm-btn.no { background:#E8D5B0; color:#1A2744; }
+
+        /* Forms */
+        .adm-form-card {
+          background:#fff; border:1px solid #E8D5B0; border-radius:14px;
+          padding:16px; margin-bottom:16px;
+        }
+        .adm-field { margin-bottom: 12px; }
+        .adm-label { font-size:12px; color:#8B9BB4; margin-bottom:6px; display:block; }
+        .adm-input, .adm-select, .adm-textarea {
+          width:100%; border:1.5px solid #E8D5B0; border-radius:10px;
+          padding:10px 12px; font-size:14px; font-family:'Tajawal',sans-serif;
+          color:#1A2744; background:#FBF6EC; outline:none;
+          direction: rtl;
+        }
+        .adm-textarea { min-height:160px; resize:vertical; line-height:1.9; font-family:'Amiri', serif; font-size:15px; }
+        .adm-input:focus, .adm-select:focus, .adm-textarea:focus { border-color:#C9A84C; }
+        .adm-row2 { display:flex; gap:10px; }
+        .adm-row2 > div { flex:1; }
+
+        .adm-chip-row { display:flex; gap:8px; flex-wrap:wrap; }
+        .adm-chip {
+          padding:7px 14px; border-radius:20px; font-size:12px; cursor:pointer;
+          border:1.5px solid #E8D5B0; background:#FBF6EC; color:#1A2744;
+        }
+        .adm-chip.active { border-color:#C9A84C; background:#FBF4E0; font-weight:700; }
+
+        .adm-icon-pick { display:flex; gap:8px; flex-wrap:wrap; }
+        .adm-icon-opt {
+          width:40px; height:40px; border-radius:10px; font-size:18px;
+          display:flex; align-items:center; justify-content:center;
+          border:1.5px solid #E8D5B0; background:#FBF6EC; cursor:pointer;
+        }
+        .adm-icon-opt.active { border-color:#C9A84C; background:#FBF4E0; }
+
+        .adm-color-pick { display:flex; gap:8px; flex-wrap:wrap; }
+        .adm-color-opt {
+          width:34px; height:34px; border-radius:50%; cursor:pointer;
+          border:2px solid transparent; display:flex; align-items:center; justify-content:center;
+          color:#fff; font-size:13px;
+        }
+        .adm-color-opt.active { border-color:#1A2744; }
+
+        .adm-actions-row { display:flex; gap:10px; margin-top:6px; }
+        .adm-btn {
+          flex:1; padding:11px; border-radius:10px; border:none; cursor:pointer;
+          font-family:'Tajawal',sans-serif; font-size:14px; font-weight:700;
+        }
+        .adm-btn.primary { background:#0F1B2D; color:#C9A84C; }
+        .adm-btn.ghost { background:#F5EDD6; color:#1A2744; }
+        .adm-btn:disabled { opacity:0.6; }
+
+        /* Live preview */
+        .adm-preview-label { font-size:11px; color:#8B9BB4; margin:14px 0 8px; }
+        .adm-preview {
+          background:#fff; border-radius:16px; padding:18px 14px;
+          border:1px solid rgba(0,0,0,0.04); box-shadow:0 2px 10px rgba(15,27,45,0.06);
+          width: 160px;
+        }
+        .adm-preview-icon {
+          width:48px; height:48px; border-radius:13px;
+          display:flex; align-items:center; justify-content:center;
+          font-size:22px; margin-bottom:10px;
+        }
+        .adm-preview-title { font-family:'Amiri', serif; font-size:15px; font-weight:700; }
+        .adm-preview-sub { font-size:10px; color:#8B9BB4; margin-top:4px; }
+
+        /* Book detail */
+        .adm-back {
+          display:flex; align-items:center; gap:8px; color:#C9A84C;
+          font-size:14px; cursor:pointer; position:relative; z-index:1;
+          margin-bottom: 10px;
+        }
+        .adm-book-header {
+          background:#fff; border:1px solid #E8D5B0; border-radius:14px;
+          padding:16px; margin-bottom:16px; display:flex; align-items:center; gap:12px;
+        }
+        .adm-pdf-row {
+          display:flex; align-items:center; gap:10px; margin-top:10px;
+        }
+        .adm-pdf-status { font-size:11px; color:#8B9BB4; flex:1; }
+        .adm-pdf-btn {
+          background:#F5EDD6; border:1px solid #E8D5B0; border-radius:8px;
+          padding:7px 12px; font-size:12px; cursor:pointer; color:#1A2744;
+          font-family:'Tajawal',sans-serif;
+        }
+
+        .adm-chapter-card {
+          background:#fff; border:1px solid #E8D5B0; border-radius:14px;
+          padding:14px; margin-bottom:10px;
+        }
+        .adm-chapter-top { display:flex; align-items:center; gap:10px; }
+        .adm-chapter-order {
+          width:30px; height:30px; border-radius:8px; background:#FBF4E0;
+          display:flex; align-items:center; justify-content:center;
+          font-size:13px; font-weight:700; color:#8B6B2E; flex-shrink:0;
+        }
+        .adm-chapter-title { font-family:'Amiri', serif; font-size:14px; font-weight:700; flex:1; }
+        .adm-chapter-pages { font-size:11px; color:#8B9BB4; }
+        .adm-chapter-preview {
+          font-size:12px; color:#5A6B85; margin-top:8px; line-height:1.8;
+          font-family:'Amiri', serif;
+          display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow:hidden;
+        }
+        .adm-chapter-actions { display:flex; gap:8px; margin-top:10px; }
+
+        /* Toast */
+        .adm-toast {
+          position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
+          max-width: 390px; width: calc(100% - 40px);
+          background:#0F1B2D; color:#fff; padding:12px 18px; border-radius:12px;
+          font-size:13px; text-align:center; z-index: 1000;
+          box-shadow: 0 6px 20px rgba(0,0,0,0.2);
+        }
+        .adm-toast.error { background:#C0392B; }
+
+        .adm-loading { text-align:center; padding:30px; color:#8B9BB4; font-size:13px; }
+
+        .adm-conn-error {
+          margin: 16px 20px 0;
+          background:#FDECEA; border:1px solid #F5C6C0; border-radius:12px;
+          padding:12px; font-size:12px; color:#C0392B; line-height:1.7;
+        }
+      `}</style>
+
+      {/* Header */}
+      <div className="adm-header">
+        {view !== 'list' && (
+          <div
+            className="adm-back"
+            onClick={() => {
+              if (view === 'book') setView('list');
+              else if (view === 'add-book') setView('list');
+            }}
+          >
+            ← رجوع
+          </div>
+        )}
+        <div className="adm-title">
+          {view === 'book' && selectedBook ? selectedBook.title : view === 'add-book' ? (editingBookId ? 'تعديل كتاب' : 'إضافة كتاب جديد') : 'لوحة إدارة المكتبة'}
+        </div>
+        {view === 'list' && <div className="adm-subtitle">تفسير القرآن — تعبئة بيانات الكتب والفصول</div>}
+        {view === 'list' && (
+          <div className="adm-conn">
+            <span className={`adm-dot ${conn}`}></span>
+            {conn === 'ok' && 'متصل بقاعدة البيانات'}
+            {conn === 'checking' && 'جاري الاتصال...'}
+            {conn === 'error' && 'تعذر الاتصال'}
+          </div>
+        )}
+      </div>
+
+      {conn === 'error' && (
+        <div className="adm-conn-error">
+          فشل الاتصال بقاعدة البيانات: {connError}
+          <div style={{ marginTop: 8 }}>
+            <button className="adm-btn ghost" onClick={loadBooks} style={{ width: 'auto', padding: '6px 16px' }}>
+              إعادة المحاولة
+            </button>
+          </div>
+        </div>
+      )}
+
+      <div className="adm-body">
+        {/* ===== LIST VIEW ===== */}
+        {view === 'list' && (
+          <>
+            <div className="adm-section-title">
+              <span>الكتب ({books.length})</span>
+              <button className="adm-add-btn" onClick={openAddBook}>+ إضافة كتاب</button>
+            </div>
+
+            {loadingBooks && <div className="adm-loading">جاري التحميل...</div>}
+
+            {!loadingBooks && books.length === 0 && conn === 'ok' && (
+              <div className="adm-empty">لا توجد كتب بعد. اضغط "إضافة كتاب" للبدء.</div>
+            )}
+
+            {books.map((b) => (
+              <div key={b.id} className="adm-book-row">
+                <div className="adm-book-icon" style={{ background: colorBg(b.accent_color) }}>
+                  {b.icon || '📖'}
+                </div>
+                <div className="adm-book-info" onClick={() => openBook(b)} style={{ cursor: 'pointer' }}>
+                  <div className="adm-book-title">{b.title}</div>
+                  <div className="adm-book-meta">
+                    {b.subtitle && <>{b.subtitle} · </>}
+                    {b.total_pages || 0} صفحة
+                    <span className="adm-badge">{b.category}</span>
+                  </div>
+                  {confirmDelete && confirmDelete.type === 'book' && confirmDelete.id === b.id && (
+                    <div className="adm-confirm-row">
+                      <span className="adm-confirm-text">حذف هذا الكتاب وكل فصوله؟</span>
+                      <button className="adm-confirm-btn yes" onClick={(e) => { e.stopPropagation(); deleteBook(b.id); }}>حذف</button>
+                      <button className="adm-confirm-btn no" onClick={(e) => { e.stopPropagation(); setConfirmDelete(null); }}>إلغاء</button>
+                    </div>
+                  )}
+                </div>
+                <div className="adm-book-actions">
+                  <div className="adm-icon-btn" onClick={() => openEditBook(b)} title="تعديل">✎</div>
+                  <div className="adm-icon-btn danger" onClick={() => setConfirmDelete({ type: 'book', id: b.id })} title="حذف">🗑</div>
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+
+        {/* ===== ADD / EDIT BOOK ===== */}
+        {view === 'add-book' && (
+          <div className="adm-form-card">
+            <div className="adm-field">
+              <label className="adm-label">عنوان الكتاب *</label>
+              <input className="adm-input" value={bookForm.title} onChange={(e) => setBookForm({ ...bookForm, title: e.target.value })} placeholder="مثال: تفسير محاضرات رمضانية" />
+            </div>
+            <div className="adm-field">
+              <label className="adm-label">العنوان الفرعي</label>
+              <input className="adm-input" value={bookForm.subtitle} onChange={(e) => setBookForm({ ...bookForm, subtitle: e.target.value })} placeholder="مثال: الجزء الثالث" />
+            </div>
+            <div className="adm-field">
+              <label className="adm-label">التصنيف</label>
+              <div className="adm-chip-row">
+                {CATEGORIES.map((c) => (
+                  <div key={c} className={`adm-chip ${bookForm.category === c ? 'active' : ''}`} onClick={() => setBookForm({ ...bookForm, category: c })}>{c}</div>
+                ))}
+              </div>
+            </div>
+            <div className="adm-field">
+              <label className="adm-label">الأيقونة</label>
+              <div className="adm-icon-pick">
+                {ICONS.map((ic) => (
+                  <div key={ic} className={`adm-icon-opt ${bookForm.icon === ic ? 'active' : ''}`} onClick={() => setBookForm({ ...bookForm, icon: ic })}>{ic}</div>
+                ))}
+              </div>
+            </div>
+            <div className="adm-field">
+              <label className="adm-label">اللون</label>
+              <div className="adm-color-pick">
+                {COLORS.map((c) => (
+                  <div key={c.hex} className={`adm-color-opt ${bookForm.accent_color === c.hex ? 'active' : ''}`} style={{ background: c.hex }} onClick={() => setBookForm({ ...bookForm, accent_color: c.hex })}>
+                    {bookForm.accent_color === c.hex ? '✓' : ''}
+                  </div>
+                ))}
+              </div>
+            </div>
+            <div className="adm-field">
+              <label className="adm-label">إجمالي الصفحات</label>
+              <input className="adm-input" type="number" inputMode="numeric" value={bookForm.total_pages} onChange={(e) => setBookForm({ ...bookForm, total_pages: e.target.value })} placeholder="مثال: 342" />
+            </div>
+
+            <div className="adm-preview-label">معاينة كيف سيظهر في التطبيق</div>
+            <div className="adm-preview">
+              <div className="adm-preview-icon" style={{ background: colorBg(bookForm.accent_color) }}>{bookForm.icon}</div>
+              <div className="adm-preview-title">{bookForm.title || 'عنوان الكتاب'}</div>
+              <div className="adm-preview-sub">{bookForm.subtitle || bookForm.category}</div>
+            </div>
+
+            <div className="adm-actions-row" style={{ marginTop: 16 }}>
+              <button className="adm-btn primary" onClick={saveBook} disabled={savingBook}>
+                {savingBook ? 'جاري الحفظ...' : editingBookId ? 'حفظ التعديلات' : 'إضافة الكتاب'}
+              </button>
+              <button className="adm-btn ghost" onClick={() => setView('list')}>إلغاء</button>
+            </div>
+          </div>
+        )}
+
+        {/* ===== BOOK DETAIL ===== */}
+        {view === 'book' && selectedBook && (
+          <>
+            <div className="adm-book-header">
+              <div className="adm-book-icon" style={{ background: colorBg(selectedBook.accent_color), width: 52, height: 52, fontSize: 24 }}>
+                {selectedBook.icon}
+              </div>
+              <div style={{ flex: 1 }}>
+                <div className="adm-book-title" style={{ fontSize: 16 }}>{selectedBook.title}</div>
+                <div className="adm-book-meta">{selectedBook.subtitle} · {selectedBook.total_pages || 0} صفحة</div>
+                <div className="adm-pdf-row">
+                  <span className="adm-pdf-status">{selectedBook.pdf_url ? '✅ يوجد ملف PDF مرفوع' : 'لا يوجد ملف PDF'}</span>
+                  <label className="adm-pdf-btn">
+                    {uploadingPdf ? 'جاري الرفع...' : 'رفع PDF'}
+                    <input type="file" accept="application/pdf" style={{ display: 'none' }} onChange={(e) => uploadPdf(e.target.files[0])} disabled={uploadingPdf} />
+                  </label>
+                </div>
+              </div>
+            </div>
+
+            <div className="adm-section-title">
+              <span>الفصول ({chapters.length})</span>
+              {!showChapterForm && <button className="adm-add-btn" onClick={openAddChapter}>+ إضافة فصل</button>}
+            </div>
+
+            {showChapterForm && (
+              <div className="adm-form-card">
+                <div className="adm-row2">
+                  <div className="adm-field">
+                    <label className="adm-label">عنوان الفصل *</label>
+                    <input className="adm-input" value={chapterForm.title} onChange={(e) => setChapterForm({ ...chapterForm, title: e.target.value })} placeholder="مثال: تفسير سورة القدر" />
+                  </div>
+                  <div className="adm-field" style={{ maxWidth: 90 }}>
+                    <label className="adm-label">الترتيب</label>
+                    <input className="adm-input" type="number" inputMode="numeric" value={chapterForm.order_index} onChange={(e) => setChapterForm({ ...chapterForm, order_index: e.target.value })} />
+                  </div>
+                </div>
+                <div className="adm-row2">
+                  <div className="adm-field">
+                    <label className="adm-label">من صفحة</label>
+                    <input className="adm-input" type="number" inputMode="numeric" value={chapterForm.page_start} onChange={(e) => setChapterForm({ ...chapterForm, page_start: e.target.value })} />
+                  </div>
+                  <div className="adm-field">
+                    <label className="adm-label">إلى صفحة</label>
+                    <input className="adm-input" type="number" inputMode="numeric" value={chapterForm.page_end} onChange={(e) => setChapterForm({ ...chapterForm, page_end: e.target.value })} />
+                  </div>
+                </div>
+                <div className="adm-field">
+                  <label className="adm-label">نص الفصل</label>
+                  <textarea className="adm-textarea" value={chapterForm.content} onChange={(e) => setChapterForm({ ...chapterForm, content: e.target.value })} placeholder="الصق نص الفصل هنا من ملف PDF أو اكتبه مباشرة..." />
+                </div>
+                <div className="adm-actions-row">
+                  <button className="adm-btn primary" onClick={saveChapter} disabled={savingChapter}>
+                    {savingChapter ? 'جاري الحفظ...' : editingChapterId ? 'حفظ التعديلات' : 'إضافة الفصل'}
+                  </button>
+                  <button className="adm-btn ghost" onClick={() => { setShowChapterForm(false); setEditingChapterId(null); }}>إلغاء</button>
+                </div>
+              </div>
+            )}
+
+            {loadingChapters && <div className="adm-loading">جاري التحميل...</div>}
+
+            {!loadingChapters && chapters.length === 0 && !showChapterForm && (
+              <div className="adm-empty">لا توجد فصول بعد. اضغط "إضافة فصل" للبدء.</div>
+            )}
+
+            {chapters.map((ch) => (
+              <div key={ch.id} className="adm-chapter-card">
+                <div className="adm-chapter-top">
+                  <div className="adm-chapter-order">{ch.order_index}</div>
+                  <div className="adm-chapter-title">{ch.title}</div>
+                  {(ch.page_start || ch.page_end) && (
+                    <div className="adm-chapter-pages">ص {ch.page_start}–{ch.page_end}</div>
+                  )}
+                </div>
+                {ch.content && <div className="adm-chapter-preview">{ch.content}</div>}
+                <div className="adm-chapter-actions">
+                  <button className="adm-btn ghost" style={{ flex: 'none', padding: '6px 14px', fontSize: 12 }} onClick={() => openEditChapter(ch)}>تعديل</button>
+                  {confirmDelete && confirmDelete.type === 'chapter' && confirmDelete.id === ch.id ? (
+                    <>
+                      <span className="adm-confirm-text">حذف هذا الفصل؟</span>
+                      <button className="adm-confirm-btn yes" onClick={() => deleteChapter(ch.id)}>حذف</button>
+                      <button className="adm-confirm-btn no" onClick={() => setConfirmDelete(null)}>إلغاء</button>
+                    </>
+                  ) : (
+                    <button className="adm-btn ghost" style={{ flex: 'none', padding: '6px 14px', fontSize: 12, color: '#C0392B' }} onClick={() => setConfirmDelete({ type: 'chapter', id: ch.id })}>حذف</button>
+                  )}
+                </div>
+              </div>
+            ))}
+          </>
+        )}
+      </div>
+
+      {toast && <div className={`adm-toast ${toast.type === 'error' ? 'error' : ''}`}>{toast.msg}</div>}
+    </div>
+  );
+}
+
+
+const root = ReactDOM.createRoot(document.getElementById('root'));
+root.render(<AdminPanel />);
+</script>
+</body>
+</html>
